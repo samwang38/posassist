@@ -18,6 +18,10 @@ panelMode=embedded
 # 開啟時需已設定 reservation.properties 的門市帳密。
 enableReservation=true
 
+# 刷碼庫存提醒：shilin = 士林 004 試用（預設）、false = 停用、true = 在此台啟用。
+# 重開 EPB 生效。
+#enablePosStockCheck=shilin
+
 # 庫存與調撥第一版：預設關閉，SA 一般門市單機試用。
 # 啟用後登入即掛載三分類（輔助工具／庫存與調撥／應用程式）；關閉 POSN 保留勾選商品。
 # 浮動模式可隱藏，切換或開啟 EPB 應用程式會再顯示。

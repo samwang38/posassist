@@ -86,6 +86,7 @@ public final class PosnHook implements FloatingPanel.VipApplier, SidebarHost.Gua
     private Object attachedApplication;
     private Object posnInstance;
     private Component attachedView;
+    private PosStockCheck stockCheck;
     private Document watchedDocument;
     private DocumentListener watcher;
     /** 會員欄輸入的去抖動計時器。跑在 EDT 上，所以回呼裡可以直接動面板。 */
@@ -319,6 +320,10 @@ public final class PosnHook implements FloatingPanel.VipApplier, SidebarHost.Gua
                 panel.attachTo(attachedView, posNoOf(posnInstance));
                 bindVipField(posnInstance);
                 bindLineTable(posnInstance);
+                if (DEFAULT_APP_CODE.equals(targetAppCode)) {
+                    closeStockCheck();
+                    stockCheck = PosStockCheck.attach(posnInstance, posInputField, lineTable);
+                }
             }
         });
     }
@@ -411,6 +416,7 @@ public final class PosnHook implements FloatingPanel.VipApplier, SidebarHost.Gua
     }
 
     private void clearAttachment() {
+        closeStockCheck();
         attachedApplication = null;
         posnInstance = null;
         attachedView = null;
@@ -419,6 +425,13 @@ public final class PosnHook implements FloatingPanel.VipApplier, SidebarHost.Gua
         pendingF10.clear();
         unbindVipField();
         unbindLineTable();
+    }
+
+    private void closeStockCheck() {
+        if (stockCheck != null) {
+            stockCheck.close();
+            stockCheck = null;
+        }
     }
 
     private void disposePanel() {
@@ -640,6 +653,7 @@ public final class PosnHook implements FloatingPanel.VipApplier, SidebarHost.Gua
      * 焦點留在 PLU 欄，店員可以直接接著掃下一件。
      */
     public boolean applyCode(String code) {
+        if (stockCheck != null && stockCheck.isBusy()) return false;
         if (posnInstance == null || code == null || code.trim().length() == 0) {
             return false;
         }
@@ -815,6 +829,7 @@ public final class PosnHook implements FloatingPanel.VipApplier, SidebarHost.Gua
      * 用 invokeLater 讓帶入器先回來 —— 主機的序號視窗是 modal，會在這裡面開著等店員。
      */
     public boolean submitCode(String code) {
+        if (stockCheck != null && stockCheck.isBusy()) return false;
         if (posnInstance == null || code == null || code.trim().length() == 0) {
             return false;
         }
@@ -840,7 +855,9 @@ public final class PosnHook implements FloatingPanel.VipApplier, SidebarHost.Gua
                             java.awt.event.KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0,
                             java.awt.event.KeyEvent.VK_ENTER, '\n');
                         for (java.awt.event.KeyListener listener : target.getKeyListeners()) {
-                            listener.keyPressed(enter);
+                            if (stockCheck == null || !stockCheck.submitReorder(listener, enter)) {
+                                listener.keyPressed(enter);
+                            }
                             if (enter.isConsumed()) {
                                 break;
                             }
@@ -1053,7 +1070,7 @@ public final class PosnHook implements FloatingPanel.VipApplier, SidebarHost.Gua
      * 欄位名稱在 EPB 的 EpbTableModel 裡是 SQL 的別名（STOCK_ID、DESCRIPTION）。
      * 先問 TableModel 自己的欄名，對不上再照 POSN 的做法看 DataModel 的 ResultSetMetaData。
      */
-    private static int columnOf(TableModel model, String column) {
+    static int columnOf(TableModel model, String column) {
         for (int i = 0; i < model.getColumnCount(); i++) {
             if (column.equalsIgnoreCase(String.valueOf(model.getColumnName(i)))) {
                 return i;
