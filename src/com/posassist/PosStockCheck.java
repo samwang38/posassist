@@ -15,8 +15,11 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.Vector;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -43,6 +46,20 @@ final class PosStockCheck {
     private static final int TIMEOUT_MS = 5000;
     private static final Color WARNING = new Color(166, 35, 32);
 
+    private enum Warning {
+        ZERO("本店庫存 0", "請核對實物與庫存。"),
+        SHORTAGE("本店庫存不足", "請核對實物與庫存。"),
+        UNKNOWN("庫存未確認", "請自行核對本店庫存。");
+
+        final String title;
+        final String detail;
+
+        Warning(String title, String detail) {
+            this.title = title;
+            this.detail = detail;
+        }
+    }
+
     // EPB supplies addNotificationCenterListener only. Register once, and drop the POS reference on close.
     private static boolean listenerInstalled;
     private static volatile PosStockCheck active;
@@ -60,7 +77,8 @@ final class PosStockCheck {
         public void keyTyped(KeyEvent event) { nativeKey.keyTyped(event); }
     };
     private final Map<String, String> warehouseNames = new HashMap<>();
-    private final Timer timeout = new Timer(TIMEOUT_MS, event -> showWarning(false));
+    private final Set<String> warehouseLookups = new HashSet<>();
+    private final Timer timeout = new Timer(TIMEOUT_MS, event -> showWarning(Warning.UNKNOWN));
     private boolean processing;
     private boolean closed;
     private Ticket pending;
@@ -195,8 +213,11 @@ final class PosStockCheck {
         try {
             nativeKey.keyPressed(event);
             if (closed) return;
-            Line item = added(before, snapshot(lines.getModel()), currentPlu());
+            Object plu = currentPlu();
+            String pluId = clean(Safe.field(plu, "pluId"));
+            Line item = added(before, snapshot(lines.getModel()), pluId);
             if (item == null) return; // Invalid code, a cancelled native dialog or a non-stock item.
+            if (isUnmanaged(item, pluId, clean(Safe.field(plu, "stkId")), clean(Safe.field(plu, "lineType")))) return;
             Object request = wizardRequest();
             begin(item, request == previousRequest ? null : request);
         } finally {
@@ -204,13 +225,20 @@ final class PosStockCheck {
         }
     }
 
-    private static String currentPlu() {
+    private static Object currentPlu() {
         try {
             Object logic = Class.forName(POS_GLOBAL).getField("epbPoslogic").get(null);
-            return clean(Safe.field(Safe.field(logic, "epbPosPlu"), "pluId"));
+            return Safe.field(logic, "epbPosPlu");
         } catch (ReflectiveOperationException | LinkageError unavailable) {
-            return "";
+            return null;
         }
+    }
+
+    static boolean isUnmanaged(Line item, String pluId, String pluStock, String lineType) {
+        // POSN reads LINE_TYPE from the resolved PLU. N is its non-stock item type.
+        if (!"N".equalsIgnoreCase(lineType)) return false;
+        if (!pluStock.isEmpty()) return item.stock.equalsIgnoreCase(pluStock);
+        return !pluId.isEmpty() && item.plu.equalsIgnoreCase(pluId);
     }
 
     private static Object wizardRequest() {
@@ -234,10 +262,11 @@ final class PosStockCheck {
         showChecking();
         if (source == null || warehouse.isEmpty()) {
             SwingUtilities.invokeLater(() -> {
-                if (pending == ticket) showWarning(false);
+                if (pending == ticket) showWarning(Warning.UNKNOWN);
             });
         } else {
             timeout.restart();
+            if (!ticket.org.isEmpty() && !warehouseNames.containsKey(ticket.warehouseKey())) lookupWarehouse(ticket);
         }
     }
 
@@ -247,24 +276,18 @@ final class PosStockCheck {
         for (Object notice : notices) {
             StockReply reply = StockReply.parse(clean(Safe.call(notice, "getMessage")));
             if (reply == null || !ticket.item.stock.equalsIgnoreCase(reply.stock)) continue;
-            if (reply.warehouse.equalsIgnoreCase(ticket.warehouse)) {
-                complete(ticket, reply.quantity);
+            String expectedName = warehouseNames.get(ticket.warehouseKey());
+            if (reply.warehouse.equalsIgnoreCase(ticket.warehouse) || reply.warehouse.equalsIgnoreCase(expectedName)) {
+                complete(ticket, reply);
                 return;
             }
-            String cacheKey = ticket.org + "/" + ticket.warehouse;
-            String expected = warehouseNames.get(cacheKey);
-            if (expected != null) {
-                if (reply.warehouse.equalsIgnoreCase(expected)) complete(ticket, reply.quantity);
-                continue;
-            }
-            lookupWarehouse(ticket, reply, cacheKey);
-            return;
+            if (expectedName == null) ticket.repliesByWarehouse.put(reply.warehouse.toUpperCase(Locale.ROOT), reply);
         }
     }
 
-    private void lookupWarehouse(Ticket ticket, StockReply reply, String cacheKey) {
-        if (ticket.org.isEmpty() || ticket.lookupStarted) return;
-        ticket.lookupStarted = true;
+    private void lookupWarehouse(Ticket ticket) {
+        String key = ticket.warehouseKey();
+        if (!warehouseLookups.add(key)) return;
         new SwingWorker<String, Void>() {
             protected String doInBackground() {
                 // Lookup the label for the ID already chosen by POSN. Inventory still comes from Wizard.
@@ -275,6 +298,7 @@ final class PosStockCheck {
 
             protected void done() {
                 Safe.guard("比對 POS 倉別名稱", () -> {
+                    warehouseLookups.remove(key);
                     String name;
                     try {
                         name = get();
@@ -282,16 +306,20 @@ final class PosStockCheck {
                         return;
                     }
                     if (closed || name.isEmpty()) return;
-                    warehouseNames.put(cacheKey, name);
-                    if (reply.warehouse.equalsIgnoreCase(name)) complete(ticket, reply.quantity);
+                    warehouseNames.put(key, name);
+                    Ticket current = pending;
+                    if (current == null || !key.equals(current.warehouseKey())) return;
+                    StockReply reply = current.repliesByWarehouse.get(name.toUpperCase(Locale.ROOT));
+                    if (reply != null) complete(current, reply);
                 });
             }
         }.execute();
     }
 
-    private void complete(Ticket ticket, BigDecimal quantity) {
+    private void complete(Ticket ticket, StockReply reply) {
         if (pending != ticket || dialog != null) return;
-        if (quantity.signum() == 0) showWarning(true);
+        if (reply.quantity != null && reply.quantity.signum() == 0) showWarning(Warning.ZERO);
+        else if (reply.shortage) showWarning(Warning.SHORTAGE);
         else finish();
     }
 
@@ -320,7 +348,7 @@ final class PosStockCheck {
         checking = null;
     }
 
-    private void showWarning(boolean zero) {
+    private void showWarning(Warning warning) {
         if (pending == null || dialog != null) return;
         boolean itemPresent = snapshot(lines.getModel()).stream().anyMatch(line ->
             line.key().equals(pending.item.key()) && line.quantity.compareTo(pending.item.quantity) == 0);
@@ -335,22 +363,22 @@ final class PosStockCheck {
             finish();
             return;
         }
-        String title = zero ? "本店庫存 0" : "庫存未確認";
+        String title = warning.title;
         PosLog.info("POS 庫存提醒：" + title + "，存貨 " + pending.item.stock + "，倉別 " + pending.warehouse);
         dialog = new JDialog(owner, title, Dialog.ModalityType.DOCUMENT_MODAL);
         dialog.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         JPanel content = new JPanel(new BorderLayout(12, 14));
         content.setBorder(BorderFactory.createEmptyBorder(20, 24, 20, 24));
         JLabel heading = new JLabel(title);
-        heading.setForeground(zero ? WARNING : new Color(130, 83, 0));
+        heading.setForeground(warning == Warning.UNKNOWN ? new Color(130, 83, 0) : WARNING);
         heading.setFont(heading.getFont().deriveFont(Font.BOLD, 23f));
         content.add(heading, BorderLayout.NORTH);
         JPanel details = new JPanel(new java.awt.GridLayout(0, 1, 0, 5));
         details.add(new JLabel(pending.item.name));
         details.add(new JLabel("存貨代碼 " + pending.item.stock));
-        details.add(new JLabel(zero ? "請核對實物與庫存。" : "請自行核對本店庫存。"));
+        details.add(new JLabel(warning.detail));
         content.add(details, BorderLayout.CENTER);
-        JButton confirm = new JButton(zero ? "確認" : "確認繼續");
+        JButton confirm = new JButton(warning == Warning.UNKNOWN ? "確認繼續" : "確認");
         confirm.addActionListener(event -> finish());
         JPanel actions = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, 0, 0));
         actions.add(confirm);
@@ -446,16 +474,23 @@ final class PosStockCheck {
     static final class StockReply {
         final String stock, warehouse;
         final BigDecimal quantity;
+        final boolean shortage;
 
-        private StockReply(String stock, String warehouse, BigDecimal quantity) {
+        private StockReply(String stock, String warehouse, BigDecimal quantity, boolean shortage) {
             this.stock = stock;
             this.warehouse = warehouse;
             this.quantity = quantity;
+            this.shortage = shortage;
         }
 
         static StockReply parse(String message) {
             Map<String, String> values = new HashMap<>();
+            boolean shortage = false;
             for (String line : message.split("\\r?\\n")) {
+                if (line.trim().matches("庫存量不足\\s*[!！。]?")) {
+                    shortage = true;
+                    continue;
+                }
                 int tab = line.indexOf('\t');
                 if (tab < 0) continue;
                 String label = line.substring(0, tab).trim();
@@ -464,8 +499,11 @@ final class PosStockCheck {
             }
             String item = clean(values.get("項次"));
             String store = clean(values.get("倉庫"));
-            BigDecimal qty = number(clean(values.get("庫存量")));
-            return item.isEmpty() || store.isEmpty() || qty == null ? null : new StockReply(item, store, qty);
+            String quantityText = clean(values.get("庫存量"));
+            BigDecimal qty = number(quantityText);
+            shortage |= quantityText.matches("(?:庫存量)?不足\\s*[!！。]?");
+            if (item.isEmpty() || store.isEmpty() || (qty == null && !shortage)) return null;
+            return new StockReply(item, store, qty, shortage);
         }
     }
 
@@ -473,7 +511,7 @@ final class PosStockCheck {
         final Line item;
         final Thread source;
         final String org, warehouse;
-        boolean lookupStarted;
+        final Map<String, StockReply> repliesByWarehouse = new HashMap<>();
 
         Ticket(Line item, Thread source, String org, String warehouse) {
             this.item = item;
@@ -481,5 +519,7 @@ final class PosStockCheck {
             this.org = org;
             this.warehouse = warehouse;
         }
+
+        String warehouseKey() { return org + "/" + warehouse; }
     }
 }

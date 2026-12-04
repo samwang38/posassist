@@ -14,6 +14,12 @@ public final class PosStockCheckTest {
         check(reply("倉庫\t\n項次\t00012345\n庫存量\t0") == null, "blank warehouse is unknown");
         check(reply("倉庫\t士林倉\n項次\t00012345\n庫存量\t-") == null, "placeholder is unknown");
         check(reply("倉庫\t士林倉\n項次\t00012345\n庫存量\t0\n庫存量\t1") == null, "duplicate label is ambiguous");
+        PosStockCheck.StockReply shortage = reply("倉庫\t士林倉\n項次\t50400105\n庫存量不足！");
+        check(shortage != null && shortage.shortage && shortage.quantity == null, "native shortage without a number");
+        PosStockCheck.StockReply shortageValue = reply("倉庫\t士林倉\r\n項次\t50400105\r\n庫存量\t不足!");
+        check(shortageValue != null && shortageValue.shortage, "shortage as the quantity label's value");
+        check(reply("倉庫\t\n項次\t50400105\n庫存量不足！") == null, "shortage without a warehouse is unknown");
+        check(reply("倉庫\t士林倉\n項次\t50400105\n備註\t庫存量不足！") == null, "free-text remark is not inventory");
 
         String[] columns = {"ID", "PLU", "STOCK_ID", "STK_QTY", "DESCRIPTION"};
         DefaultTableModel cart = new DefaultTableModel(columns, 0);
@@ -26,7 +32,17 @@ public final class PosStockCheckTest {
         cart.addRow(new Object[] {2, "B", "00012346", "1", "配件"});
         PosStockCheck.Line selected = PosStockCheck.added(before, PosStockCheck.snapshot(cart), "B");
         check(selected != null && selected.stock.equals("00012346"), "match current PLU when two lines change");
-        System.out.println("PosStockCheckTest: 10 checks passed");
+        check(PosStockCheck.isUnmanaged(line("99900948"), "P", "99900948", "N"), "non-stock service");
+        check(PosStockCheck.isUnmanaged(line("99200234"), "P", "99200234", "N"), "non-stock promotion");
+        check(PosStockCheck.isUnmanaged(line("11111111"), "P", "11111111", "N"), "another non-stock PLU");
+        check(PosStockCheck.isUnmanaged(line("22222222"), "P", "", "N"), "verified PLU if native stock ID is absent");
+        check(!PosStockCheck.isUnmanaged(line("99900949"), "P", "99900949", "S"), "fixed prefix is not an exemption");
+        check(!PosStockCheck.isUnmanaged(line("50400105"), "P", "99200234", "N"), "previous item's type must not carry over");
+        System.out.println("PosStockCheckTest: 20 checks passed");
+    }
+
+    private static PosStockCheck.Line line(String stock) {
+        return new PosStockCheck.Line("1", stock, BigDecimal.ONE, "商品", "P");
     }
 
     private static PosStockCheck.StockReply reply(String message) {
