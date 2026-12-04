@@ -21,6 +21,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.Vector;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JDialog;
@@ -472,6 +474,9 @@ final class PosStockCheck {
     }
 
     static final class StockReply {
+        private static final Pattern SHORTAGE_LINE = Pattern.compile("庫存量不足\\s*[!！。]?");
+        private static final Pattern RELATED_STOCK = Pattern.compile("關聯存貨(?=$|[\\s　:：0-9])");
+
         final String stock, warehouse;
         final BigDecimal quantity;
         final boolean shortage;
@@ -486,16 +491,20 @@ final class PosStockCheck {
         static StockReply parse(String message) {
             Map<String, String> values = new HashMap<>();
             boolean shortage = false;
-            for (String line : message.split("\\r?\\n")) {
-                if (line.trim().matches("庫存量不足\\s*[!！。]?")) {
+            for (String rawLine : message.split("\\r?\\n")) {
+                int relatedStart = relatedStockStart(rawLine);
+                String line = relatedStart < 0 ? rawLine : rawLine.substring(0, relatedStart);
+                if (SHORTAGE_LINE.matcher(line.trim()).matches()) {
                     shortage = true;
-                    continue;
+                } else {
+                    int tab = line.indexOf('\t');
+                    if (tab >= 0) {
+                        String label = line.substring(0, tab).trim();
+                        if (("項次".equals(label) || "倉庫".equals(label) || "庫存量".equals(label))
+                            && values.put(label, line.substring(tab + 1).trim()) != null) return null;
+                    }
                 }
-                int tab = line.indexOf('\t');
-                if (tab < 0) continue;
-                String label = line.substring(0, tab).trim();
-                if (!"項次".equals(label) && !"倉庫".equals(label) && !"庫存量".equals(label)) continue;
-                if (values.put(label, line.substring(tab + 1).trim()) != null) return null;
+                if (relatedStart >= 0) break;
             }
             String item = clean(values.get("項次"));
             String store = clean(values.get("倉庫"));
@@ -504,6 +513,16 @@ final class PosStockCheck {
             shortage |= quantityText.matches("(?:庫存量)?不足\\s*[!！。]?");
             if (item.isEmpty() || store.isEmpty() || (qty == null && !shortage)) return null;
             return new StockReply(item, store, qty, shortage);
+        }
+
+        private static int relatedStockStart(String line) {
+            // Wizard sometimes appends the next section directly to the main item's quantity.
+            Matcher marker = RELATED_STOCK.matcher(line);
+            if (!marker.find()) return -1;
+            String prefix = line.substring(0, marker.start());
+            if (prefix.trim().isEmpty() || prefix.startsWith("庫存量\t")
+                || SHORTAGE_LINE.matcher(prefix.trim()).matches()) return marker.start();
+            return -1;
         }
     }
 

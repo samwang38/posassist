@@ -20,6 +20,16 @@ public final class PosStockCheckTest {
         check(shortageValue != null && shortageValue.shortage, "shortage as the quantity label's value");
         check(reply("倉庫\t\n項次\t50400105\n庫存量不足！") == null, "shortage without a warehouse is unknown");
         check(reply("倉庫\t士林倉\n項次\t50400105\n備註\t庫存量不足！") == null, "free-text remark is not inventory");
+        String iphone = "倉庫\t士林倉\n項次\t07313588\n";
+        PosStockCheck.StockReply related = reply(iphone + "庫存量\t19關聯存貨\n26500392\n代收保費- AppleCare+");
+        check(related != null && related.stock.equals("07313588") && related.quantity.intValueExact() == 19,
+            "native iPhone inventory followed by AppleCare");
+        PosStockCheck.StockReply relatedZero = reply(iphone + "庫存量\t0\n關聯存貨\t26500392\n庫存量\t12");
+        check(relatedZero != null && relatedZero.quantity.signum() == 0, "related inventory cannot override main zero");
+        PosStockCheck.StockReply relatedShortage = reply(iphone + "庫存量不足！關聯存貨\n26500392");
+        check(relatedShortage != null && relatedShortage.shortage, "shortage before inline related section");
+        check(reply(iphone + "關聯存貨\t26500392\n庫存量\t19") == null, "related quantity is not the main quantity");
+        check(reply(iphone + "庫存量\t19不明文字") == null, "unknown suffix remains unknown");
 
         String[] columns = {"ID", "PLU", "STOCK_ID", "STK_QTY", "DESCRIPTION"};
         DefaultTableModel cart = new DefaultTableModel(columns, 0);
@@ -38,7 +48,7 @@ public final class PosStockCheckTest {
         check(PosStockCheck.isUnmanaged(line("22222222"), "P", "", "N"), "verified PLU if native stock ID is absent");
         check(!PosStockCheck.isUnmanaged(line("99900949"), "P", "99900949", "S"), "fixed prefix is not an exemption");
         check(!PosStockCheck.isUnmanaged(line("50400105"), "P", "99200234", "N"), "previous item's type must not carry over");
-        System.out.println("PosStockCheckTest: 20 checks passed");
+        System.out.println("PosStockCheckTest: 25 checks passed");
     }
 
     private static PosStockCheck.Line line(String stock) {
