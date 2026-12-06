@@ -237,6 +237,8 @@ final class PosStockCheck {
     }
 
     static boolean isUnmanaged(Line item, String pluId, String pluStock, String lineType) {
+        // The store treats stock code 888 as non-stock regardless of its PLU type.
+        if ("888".equals(item.stock)) return true;
         // POSN reads LINE_TYPE from the resolved PLU. N is its non-stock item type.
         if (!"N".equalsIgnoreCase(lineType)) return false;
         if (!pluStock.isEmpty()) return item.stock.equalsIgnoreCase(pluStock);

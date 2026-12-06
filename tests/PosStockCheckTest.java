@@ -48,7 +48,10 @@ public final class PosStockCheckTest {
         check(PosStockCheck.isUnmanaged(line("22222222"), "P", "", "N"), "verified PLU if native stock ID is absent");
         check(!PosStockCheck.isUnmanaged(line("99900949"), "P", "99900949", "S"), "fixed prefix is not an exemption");
         check(!PosStockCheck.isUnmanaged(line("50400105"), "P", "99200234", "N"), "previous item's type must not carry over");
-        System.out.println("PosStockCheckTest: 25 checks passed");
+        check(PosStockCheck.isUnmanaged(line("888"), "P", "888", "S"), "stock code 888 bypasses even when marked managed");
+        check(PosStockCheck.isUnmanaged(line("888"), "", "", ""), "stock code 888 bypasses without PLU metadata");
+        check(!PosStockCheck.isUnmanaged(line("8880"), "888", "8880", "S"), "PLU 888 does not exempt a different stock code");
+        System.out.println("PosStockCheckTest: 28 checks passed");
     }
 
     private static PosStockCheck.Line line(String stock) {
